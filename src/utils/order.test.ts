@@ -6,10 +6,12 @@ import {
   STANDARD_DELIVERY_CHARGE_RS,
   WHATSAPP_E164_NUMBER,
   addCartItem,
+  buildFormSubmitPayload,
   buildOrderEmailPayload,
   calculateCartTotals,
   createOrderSummary,
   escapeHtml,
+  parseOrderApiResponse,
   removeCartItem,
   sanitizeHeaderText,
   updateCartItemQuantity,
@@ -146,4 +148,40 @@ test('buildOrderEmailPayload escapes HTML in customer fields and strips CRLF in 
   assert.ok(!email.html.includes('<img src=x'));
   assert.ok(email.html.includes('&lt;img src=x onerror=alert(1)&gt;'));
   assert.ok(email.html.includes('House 1 &amp; Street 2, Lahore'));
+});
+
+test('parseOrderApiResponse safely distinguishes success, validation errors, and HTML fallback cases', () => {
+  const cart = addCartItem([], 'garlic-paste', '400g', 1);
+  const summary = createOrderSummary(
+    cart,
+    {
+      name: 'Sana Tariq',
+      phone: '03001234567',
+      address: 'House 22, Model Town, Lahore',
+    },
+    'ZF-5511'
+  );
+
+  const ok = parseOrderApiResponse(201, JSON.stringify({ order: summary }));
+  assert.equal(ok.kind, 'success');
+
+  const badInput = parseOrderApiResponse(
+    400,
+    JSON.stringify({
+      error: 'Please check your name, phone number, and delivery address.',
+      fieldErrors: { phone: 'Enter a valid mobile number' },
+    })
+  );
+  assert.equal(badInput.kind, 'validation_error');
+
+  const html404 = parseOrderApiResponse(404, '<!doctype html><html><body>Not Found</body></html>');
+  assert.equal(html404.kind, 'fallback_needed');
+
+  const gateway502 = parseOrderApiResponse(502, 'Bad Gateway');
+  assert.equal(gateway502.kind, 'fallback_needed');
+
+  const payload = buildFormSubmitPayload(summary);
+  assert.equal(payload.OrderNumber, 'ZF-5511');
+  assert.equal(payload.TotalPayable, 'Rs. 600');
+  assert.match(payload.Items, /Garlic Paste \(400g\) x 1/);
 });

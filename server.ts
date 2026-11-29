@@ -15,7 +15,7 @@ import {
   validateCustomerDetails,
 } from './src/utils/order.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_ORDERS = 20;
 
@@ -59,21 +59,34 @@ async function sendViaResend(
   to: string,
   payload: ReturnType<typeof buildOrderEmailPayload>
 ): Promise<boolean> {
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: 'ZAFIRAH FOODS <onboarding@resend.dev>',
-      to: [to],
-      subject: payload.subject,
-      text: payload.text,
-      html: payload.html,
-    }),
-  });
-  return res.ok;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: 'ZAFIRAH FOODS <onboarding@resend.dev>',
+        to: [to],
+        subject: payload.subject,
+        text: payload.text,
+        html: payload.html,
+      }),
+    });
+    return res.ok;
+  } catch (err) {
+    console.error(
+      'Resend delivery failed:',
+      err instanceof Error ? err.message : 'Unknown error'
+    );
+    return false;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 async function sendViaSmtp(
@@ -88,8 +101,9 @@ async function sendViaSmtp(
         host: config.host,
         port,
         secure: port === 465,
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
+        connectionTimeout: 4500,
+        greetingTimeout: 4500,
+        socketTimeout: 5000,
         auth: {
           user: config.user,
           pass: config.pass,
@@ -129,7 +143,7 @@ async function sendViaFormSubmitFallback(
     .join(' | ');
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
 
   try {
     const response = await fetch(
@@ -220,6 +234,10 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '16kb' }));
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   app.post('/api/orders', async (req, res) => {
     const clientIp = req.ip || 'unknown';
     if (isRateLimited(clientIp)) {
@@ -307,6 +325,35 @@ async function startServer() {
     });
   });
 
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (req.path.startsWith('/api/')) {
+        const status =
+          typeof (err as { status?: unknown })?.status === 'number'
+            ? (err as { status: number }).status
+            : 400;
+        res.status(status >= 400 && status < 600 ? status : 500).json({
+          error: 'Invalid request payload. Please check your order details and try again.',
+        });
+        return;
+      }
+      next(err);
+    }
+  );
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -318,7 +365,7 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get('/{*splat}', (_req, res) => {
+      app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

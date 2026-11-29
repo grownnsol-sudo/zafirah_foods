@@ -20,11 +20,60 @@ import {
   type ProductId,
   STANDARD_DELIVERY_CHARGE_RS,
   WHATSAPP_DISPLAY_NUMBER,
+  buildFormSubmitPayload,
   calculateCartTotals,
+  createOrderSummary,
   formatRs,
   getProductById,
+  parseOrderApiResponse,
   validateCustomerDetails,
 } from '../utils/order';
+
+function postJsonViaXhr(
+  url: string,
+  payload: unknown,
+  timeoutMs: number
+): Promise<{ status: number; bodyText: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.timeout = timeoutMs;
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.onload = () => {
+      resolve({ status: xhr.status, bodyText: xhr.responseText || '' });
+    };
+    xhr.onerror = () => reject(new Error('XHR network request failed'));
+    xhr.ontimeout = () => reject(new Error('XHR request timed out'));
+    xhr.send(JSON.stringify(payload));
+  });
+}
+
+async function postJsonWithRetry(
+  url: string,
+  payload: unknown,
+  timeoutMs = 12000
+): Promise<{ status: number; bodyText: string }> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    const bodyText = await response.text();
+    return { status: response.status, bodyText };
+  } catch {
+    return postJsonViaXhr(url, payload, timeoutMs);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
 
 interface CartCheckoutDrawerProps {
   isOpen: boolean;
@@ -94,30 +143,66 @@ export function CartCheckoutDrawer({
 
     setIsSubmitting(true);
     try {
-      const response = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: cart, customer }),
-      });
+      let fallbackNeeded = false;
 
-      const data = (await response.json()) as {
-        order?: OrderSummary;
-        error?: string;
-        fieldErrors?: CustomerValidationErrors;
-      };
+      try {
+        const apiResponse = await postJsonWithRetry(
+          '/api/orders',
+          { items: cart, customer },
+          12000
+        );
+        const parsed = parseOrderApiResponse(apiResponse.status, apiResponse.bodyText);
 
-      if (!response.ok || !data.order) {
-        if (data.fieldErrors) {
-          setErrors(data.fieldErrors);
+        if (parsed.kind === 'success') {
+          setCopied(false);
+          onSubmitOrder(parsed.order);
+          return;
         }
-        setSubmitError(data.error || 'Could not submit your order. Please try again.');
-        return;
+
+        if (parsed.kind === 'validation_error') {
+          if (parsed.fieldErrors) {
+            setErrors(parsed.fieldErrors);
+          }
+          setSubmitError(parsed.error);
+          return;
+        }
+
+        fallbackNeeded = true;
+      } catch {
+        fallbackNeeded = true;
       }
 
-      setCopied(false);
-      onSubmitOrder(data.order);
-    } catch {
-      setSubmitError('Network error while placing order. Please try again.');
+      if (fallbackNeeded) {
+        const localSummary = createOrderSummary(cart, customer);
+        let emailSent = false;
+        let activationPending = false;
+
+        try {
+          const directRes = await postJsonWithRetry(
+            `https://formsubmit.co/ajax/${encodeURIComponent(ORDER_EMAIL_ADDRESS)}`,
+            buildFormSubmitPayload(localSummary),
+            6000
+          );
+          if (directRes.status >= 200 && directRes.status < 300 && directRes.bodyText.trim()) {
+            const parsedDirect = JSON.parse(directRes.bodyText) as {
+              success?: boolean | string;
+              message?: string;
+            };
+            emailSent = parsedDirect.success === true || parsedDirect.success === 'true';
+            activationPending =
+              !emailSent && String(parsedDirect.message || '').toLowerCase().includes('activat');
+          }
+        } catch {
+          emailSent = false;
+        }
+
+        setCopied(false);
+        onSubmitOrder({
+          ...localSummary,
+          emailSent,
+          activationPending,
+        });
+      }
     } finally {
       setIsSubmitting(false);
     }

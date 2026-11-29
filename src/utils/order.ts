@@ -389,3 +389,76 @@ export function createOrderSummary(
     mailtoUrl,
   };
 }
+
+export type OrderApiParseResult =
+  | { kind: 'success'; order: OrderSummary }
+  | {
+      kind: 'validation_error';
+      error: string;
+      fieldErrors?: CustomerValidationErrors;
+    }
+  | { kind: 'fallback_needed' };
+
+export function parseOrderApiResponse(
+  status: number,
+  bodyText: string
+): OrderApiParseResult {
+  let parsed: {
+    order?: OrderSummary;
+    error?: string;
+    fieldErrors?: CustomerValidationErrors;
+  } | null = null;
+
+  if (bodyText.trim()) {
+    try {
+      const candidate = JSON.parse(bodyText) as unknown;
+      if (candidate && typeof candidate === 'object') {
+        parsed = candidate as {
+          order?: OrderSummary;
+          error?: string;
+          fieldErrors?: CustomerValidationErrors;
+        };
+      }
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (status >= 200 && status < 300 && parsed?.order) {
+    return { kind: 'success', order: parsed.order };
+  }
+
+  if (status >= 400 && status < 500 && status !== 404 && parsed) {
+    return {
+      kind: 'validation_error',
+      error: parsed.error || 'Please check your order details and try again.',
+      fieldErrors: parsed.fieldErrors,
+    };
+  }
+
+  return { kind: 'fallback_needed' };
+}
+
+export function buildFormSubmitPayload(summary: OrderSummary): Record<string, string> {
+  const itemsText = summary.items
+    .map(
+      (item) =>
+        `${item.name} (${item.weight}) x ${item.quantity} = ${formatRs(item.lineTotalRs)}`
+    )
+    .join(' | ');
+
+  return {
+    _subject: `New Order ${summary.orderNumber} — ZAFIRAH FOODS (${formatRs(summary.totalRs)})`,
+    _template: 'table',
+    _captcha: 'false',
+    OrderNumber: summary.orderNumber,
+    Items: itemsText,
+    Subtotal: formatRs(summary.subtotalRs),
+    DeliveryCharge: formatRs(summary.deliveryChargeRs),
+    TotalPayable: formatRs(summary.totalRs),
+    CustomerName: summary.customer.name,
+    CustomerPhone: summary.customer.phone,
+    DeliveryAddress: summary.customer.address,
+  };
+}
+
