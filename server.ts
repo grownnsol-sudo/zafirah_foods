@@ -38,8 +38,9 @@ function getEmailConfig() {
   const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
   const portRaw = Number(process.env.SMTP_PORT || '465');
   const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 465;
-  const user = process.env.SMTP_USER?.trim() || '';
-  const pass = process.env.SMTP_PASS?.trim() || '';
+  const user = process.env.SMTP_USER?.trim() || notifyTo;
+  const rawPass = process.env.SMTP_PASS?.trim() || '';
+  const pass = host.includes('gmail.com') ? rawPass.replace(/\s+/g, '') : rawPass;
   return { notifyTo, host, port, user, pass, configured: Boolean(user && pass) };
 }
 

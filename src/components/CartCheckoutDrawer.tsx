@@ -191,7 +191,7 @@ export function CartCheckoutDrawer({
                     <p className="mt-1 text-sm text-[#3B443E]">
                       {orderSummary.emailSent
                         ? `Thank you, ${orderSummary.customer.name}! An order notification has been sent to our email (${ORDER_EMAIL_ADDRESS}) and your cart has been cleared.`
-                        : `Thank you, ${orderSummary.customer.name}! Your order is recorded and your cart has been cleared. You can also send it directly via WhatsApp or Email below.`}
+                        : `Thank you, ${orderSummary.customer.name}! Please tap Send on WhatsApp or Send via Email below to deliver your order to ZAFIRAH FOODS.`}
                     </p>
                   </div>
                 </div>
