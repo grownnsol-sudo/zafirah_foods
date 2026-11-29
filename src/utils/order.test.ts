@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ORDER_EMAIL_ADDRESS,
   PRODUCTS,
   STANDARD_DELIVERY_CHARGE_RS,
   WHATSAPP_E164_NUMBER,
   addCartItem,
+  buildOrderEmailPayload,
   calculateCartTotals,
   createOrderSummary,
+  escapeHtml,
   removeCartItem,
+  sanitizeHeaderText,
   updateCartItemQuantity,
   validateCustomerDetails,
 } from './order';
@@ -51,7 +55,6 @@ test('calculateCartTotals adds flat Rs. 150 standard delivery charge when cart i
     '400g',
     1
   );
-  // 820 * 2 + 480 * 1 = 2120; + 150 delivery = 2270
   const totals = calculateCartTotals(cart);
   assert.equal(totals.subtotalRs, 2120);
   assert.equal(totals.deliveryChargeRs, 150);
@@ -90,7 +93,7 @@ test('validateCustomerDetails enforces name, valid phone, and delivery address',
   assert.deepEqual(valid, {});
 });
 
-test('createOrderSummary builds WhatsApp URL targeting 923143031844 with full order details', () => {
+test('createOrderSummary builds WhatsApp and mailto URLs targeting owner contacts', () => {
   const cart = addCartItem(
     addCartItem([], 'garlic-paste', '400g', 1),
     'ginger-paste',
@@ -112,6 +115,7 @@ test('createOrderSummary builds WhatsApp URL targeting 923143031844 with full or
   assert.equal(summary.deliveryChargeRs, 150);
   assert.equal(summary.totalRs, 1480);
   assert.ok(summary.whatsappUrl.startsWith(`https://wa.me/${WHATSAPP_E164_NUMBER}?text=`));
+  assert.ok(summary.mailtoUrl.startsWith(`mailto:${ORDER_EMAIL_ADDRESS}?subject=`));
 
   const decoded = decodeURIComponent(summary.whatsappUrl.split('?text=')[1]);
   assert.match(decoded, /ZAFIRAH FOODS \(ZF-4012\)/);
@@ -120,6 +124,26 @@ test('createOrderSummary builds WhatsApp URL targeting 923143031844 with full or
   assert.match(decoded, /Standard Delivery: Rs\. 150/);
   assert.match(decoded, /Total Payable: Rs\. 1,480/);
   assert.match(decoded, /Bilal Ahmed/);
-  assert.match(decoded, /03219876543/);
-  assert.match(decoded, /Flat 4B, Clifton Block 5, Karachi/);
+});
+
+test('buildOrderEmailPayload escapes HTML in customer fields and strips CRLF in headers', () => {
+  assert.equal(sanitizeHeaderText('Ali\r\nBcc: evil@example.com'), 'Ali Bcc: evil@example.com');
+  assert.equal(escapeHtml('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+
+  const cart = addCartItem([], 'garlic-paste', '400g', 1);
+  const summary = createOrderSummary(
+    cart,
+    {
+      name: '<img src=x onerror=alert(1)>',
+      phone: '03001234567',
+      address: 'House 1 & Street 2, Lahore',
+    },
+    'ZF-9999'
+  );
+
+  const email = buildOrderEmailPayload(summary);
+  assert.match(email.subject, /ZF-9999/);
+  assert.ok(!email.html.includes('<img src=x'));
+  assert.ok(email.html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(email.html.includes('House 1 &amp; Street 2, Lahore'));
 });

@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Mail,
   Minus,
   Plus,
   ShoppingBag,
@@ -13,13 +14,13 @@ import {
   type CartItem,
   type CustomerDetails,
   type CustomerValidationErrors,
+  ORDER_EMAIL_ADDRESS,
   type OrderSummary,
   type PackWeight,
   type ProductId,
   STANDARD_DELIVERY_CHARGE_RS,
   WHATSAPP_DISPLAY_NUMBER,
   calculateCartTotals,
-  createOrderSummary,
   formatRs,
   getProductById,
   validateCustomerDetails,
@@ -54,6 +55,8 @@ export function CartCheckoutDrawer({
 }: CartCheckoutDrawerProps) {
   const [errors, setErrors] = useState<CustomerValidationErrors>({});
   const [copied, setCopied] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const totals = calculateCartTotals(cart);
 
@@ -77,28 +80,47 @@ export function CartCheckoutDrawer({
     return null;
   }
 
-  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (cart.length === 0) return;
+    if (cart.length === 0 || isSubmitting) return;
 
     const validationErrors = validateCustomerDetails(customer);
     setErrors(validationErrors);
+    setSubmitError(null);
 
     if (Object.keys(validationErrors).length > 0) {
       return;
     }
 
-    const summary = createOrderSummary(cart, customer);
-    setCopied(false);
-    onSubmitOrder(summary);
+    setIsSubmitting(true);
+    try {
+      const response = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: cart, customer }),
+      });
 
-    const waAnchor = document.createElement('a');
-    waAnchor.href = summary.whatsappUrl;
-    waAnchor.target = '_blank';
-    waAnchor.rel = 'noopener noreferrer';
-    document.body.appendChild(waAnchor);
-    waAnchor.click();
-    document.body.removeChild(waAnchor);
+      const data = (await response.json()) as {
+        order?: OrderSummary;
+        error?: string;
+        fieldErrors?: CustomerValidationErrors;
+      };
+
+      if (!response.ok || !data.order) {
+        if (data.fieldErrors) {
+          setErrors(data.fieldErrors);
+        }
+        setSubmitError(data.error || 'Could not submit your order. Please try again.');
+        return;
+      }
+
+      setCopied(false);
+      onSubmitOrder(data.order);
+    } catch {
+      setSubmitError('Network error while placing order. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleCopyMessage = async () => {
@@ -167,7 +189,9 @@ export function CartCheckoutDrawer({
                       Order {orderSummary.orderNumber} Placed Successfully
                     </p>
                     <p className="mt-1 text-sm text-[#3B443E]">
-                      Thank you, {orderSummary.customer.name}! Your cart has been cleared and WhatsApp ({WHATSAPP_DISPLAY_NUMBER}) has been opened with your order details. If it did not open automatically, tap below.
+                      {orderSummary.emailSent
+                        ? `Thank you, ${orderSummary.customer.name}! An order notification has been sent to our email (${ORDER_EMAIL_ADDRESS}) and your cart has been cleared.`
+                        : `Thank you, ${orderSummary.customer.name}! Your order is recorded and your cart has been cleared. You can also send it directly via WhatsApp or Email below.`}
                     </p>
                   </div>
                 </div>
@@ -178,14 +202,22 @@ export function CartCheckoutDrawer({
                   rel="noopener noreferrer"
                   className="mt-4 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#2D5A3D] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#234730] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2D5A3D]"
                 >
-                  <span>Send Order to WhatsApp ({WHATSAPP_DISPLAY_NUMBER})</span>
+                  <span>Send on WhatsApp ({WHATSAPP_DISPLAY_NUMBER})</span>
                   <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+
+                <a
+                  href={orderSummary.mailtoUrl}
+                  className="mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#B9CBBF] bg-white px-4 py-2.5 text-sm font-semibold text-[#151A17] transition-colors hover:bg-[#F6F6F4] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2D5A3D]"
+                >
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                  <span>Send via Email ({ORDER_EMAIL_ADDRESS})</span>
                 </a>
 
                 <button
                   type="button"
                   onClick={handleCopyMessage}
-                  className="mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#B9CBBF] bg-white px-4 py-2.5 text-sm font-medium text-[#151A17] transition-colors hover:bg-[#F6F6F4] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2D5A3D]"
+                  className="mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#D4D8D1] bg-white px-4 py-2.5 text-sm font-medium text-[#151A17] transition-colors hover:bg-[#F6F6F4] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2D5A3D]"
                 >
                   <Copy className="h-4 w-4" aria-hidden="true" />
                   <span>{copied ? 'Order Message Copied' : 'Copy Order Message'}</span>
@@ -398,7 +430,7 @@ export function CartCheckoutDrawer({
                     Delivery Details
                   </h3>
                   <p className="mt-1 text-xs text-[#5A655E]">
-                    Enter your name, phone number, and address to send this order to WhatsApp ({WHATSAPP_DISPLAY_NUMBER}).
+                    Enter your name, phone number, and address to place your order. Orders notify us at {ORDER_EMAIL_ADDRESS} and can also be shared on WhatsApp ({WHATSAPP_DISPLAY_NUMBER}).
                   </p>
 
                   <div className="mt-4 space-y-4">
@@ -502,12 +534,28 @@ export function CartCheckoutDrawer({
                     </div>
                   </div>
 
+                  {submitError && (
+                    <p
+                      role="alert"
+                      className="mt-4 rounded-lg border border-[#F2C6C4] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-medium text-[#B42318]"
+                    >
+                      {submitError}
+                    </p>
+                  )}
+
                   <button
                     type="submit"
-                    className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-lg bg-[#2D5A3D] px-5 py-3 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#234730] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2D5A3D]"
+                    disabled={isSubmitting}
+                    className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-lg bg-[#2D5A3D] px-5 py-3 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#234730] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2D5A3D]"
                   >
-                    Place Order &amp; Send on WhatsApp ·{' '}
-                    <span className="ml-1 tabular-nums">{formatRs(totals.totalRs)}</span>
+                    {isSubmitting ? (
+                      <span>Placing Order...</span>
+                    ) : (
+                      <>
+                        Place Order ·{' '}
+                        <span className="ml-1 tabular-nums">{formatRs(totals.totalRs)}</span>
+                      </>
+                    )}
                   </button>
                 </form>
               </section>

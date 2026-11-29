@@ -56,11 +56,14 @@ export interface OrderSummary {
   customer: CustomerDetails;
   whatsappMessage: string;
   whatsappUrl: string;
+  mailtoUrl: string;
+  emailSent?: boolean;
 }
 
 export const STANDARD_DELIVERY_CHARGE_RS = 150;
 export const WHATSAPP_DISPLAY_NUMBER = '0314-3031844';
 export const WHATSAPP_E164_NUMBER = '923143031844';
+export const ORDER_EMAIL_ADDRESS = 'grownnsol@gmail.com';
 
 export const PRODUCTS: Product[] = [
   {
@@ -113,6 +116,14 @@ export const PRODUCTS: Product[] = [
   },
 ];
 
+export function isValidProductId(value: unknown): value is ProductId {
+  return value === 'garlic-paste' || value === 'ginger-paste';
+}
+
+export function isValidPackWeight(value: unknown): value is PackWeight {
+  return value === '400g' || value === '800g';
+}
+
 export function getProductById(productId: ProductId): Product {
   const found = PRODUCTS.find((item) => item.id === productId);
   if (!found) {
@@ -123,6 +134,19 @@ export function getProductById(productId: ProductId): Product {
 
 export function formatRs(amount: number): string {
   return `Rs. ${amount.toLocaleString('en-PK')}`;
+}
+
+export function sanitizeHeaderText(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function addCartItem(
@@ -203,20 +227,20 @@ export function validateCustomerDetails(
   details: CustomerDetails
 ): CustomerValidationErrors {
   const errors: CustomerValidationErrors = {};
-  const trimmedName = details.name.trim();
-  const trimmedPhone = details.phone.trim();
+  const trimmedName = sanitizeHeaderText(details.name);
+  const trimmedPhone = sanitizeHeaderText(details.phone);
   const trimmedAddress = details.address.trim();
 
-  if (trimmedName.length < 2) {
-    errors.name = 'Please enter your full name.';
+  if (trimmedName.length < 2 || trimmedName.length > 100) {
+    errors.name = 'Please enter your full name (2–100 characters).';
   }
 
   const phoneDigits = trimmedPhone.replace(/\D/g, '');
-  if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+  if (phoneDigits.length < 10 || phoneDigits.length > 15 || trimmedPhone.length > 30) {
     errors.phone = 'Enter a valid mobile number (e.g. 03XX-XXXXXXX).';
   }
 
-  if (trimmedAddress.length < 8) {
+  if (trimmedAddress.length < 8 || trimmedAddress.length > 400) {
     errors.address = 'Please enter your complete house/street delivery address.';
   }
 
@@ -252,14 +276,70 @@ export function buildWhatsAppOrderMessage(
     `*Total Payable: ${formatRs(totals.totalRs)}*`,
     '',
     '*Customer Details:*',
-    `Name: ${customer.name.trim()}`,
-    `Phone: ${customer.phone.trim()}`,
+    `Name: ${sanitizeHeaderText(customer.name)}`,
+    `Phone: ${sanitizeHeaderText(customer.phone)}`,
     `Address: ${customer.address.trim()}`,
   ].join('\n');
 }
 
 export function buildWhatsAppUrl(message: string): string {
   return `https://wa.me/${WHATSAPP_E164_NUMBER}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildMailtoUrl(
+  orderNumber: string,
+  plainTextMessage: string,
+  recipient = ORDER_EMAIL_ADDRESS
+): string {
+  const subject = `New Order ${orderNumber} — ZAFIRAH FOODS`;
+  return `mailto:${recipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(plainTextMessage)}`;
+}
+
+export function buildOrderEmailPayload(summary: OrderSummary): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const subject = `New Order ${summary.orderNumber} — ZAFIRAH FOODS (${formatRs(summary.totalRs)})`;
+  const text = summary.whatsappMessage.replace(/\*/g, '');
+
+  const rowsHtml = summary.items
+    .map(
+      (item) => `
+      <tr>
+        <td style="padding: 8px 12px; border-bottom: 1px solid #e2e4df;">${escapeHtml(item.name)} (${escapeHtml(item.weight)})</td>
+        <td style="padding: 8px 12px; border-bottom: 1px solid #e2e4df; text-align: center;">${item.quantity}</td>
+        <td style="padding: 8px 12px; border-bottom: 1px solid #e2e4df; text-align: right;">${escapeHtml(formatRs(item.lineTotalRs))}</td>
+      </tr>`
+    )
+    .join('');
+
+  const html = `
+  <div style="font-family: Arial, sans-serif; color: #151a17; max-width: 600px; margin: 0 auto; padding: 20px;">
+    <h2 style="margin: 0 0 8px; color: #2d5a3d;">New Order Received — ZAFIRAH FOODS</h2>
+    <p style="margin: 0 0 20px; color: #4d5751;">Order Reference: <strong>${escapeHtml(summary.orderNumber)}</strong></p>
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px;">
+      <thead>
+        <tr style="background: #f6f6f4;">
+          <th style="padding: 8px 12px; text-align: left;">Product</th>
+          <th style="padding: 8px 12px; text-align: center;">Qty</th>
+          <th style="padding: 8px 12px; text-align: right;">Total</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <p style="margin: 4px 0;">Subtotal: <strong>${escapeHtml(formatRs(summary.subtotalRs))}</strong></p>
+    <p style="margin: 4px 0;">Standard Delivery: <strong>${escapeHtml(formatRs(summary.deliveryChargeRs))}</strong></p>
+    <p style="margin: 8px 0 20px; font-size: 16px;">Total Payable (COD): <strong>${escapeHtml(formatRs(summary.totalRs))}</strong></p>
+    <div style="background: #f6f6f4; padding: 14px; border-radius: 8px;">
+      <p style="margin: 0 0 6px;"><strong>Customer Details</strong></p>
+      <p style="margin: 4px 0;">Name: ${escapeHtml(summary.customer.name)}</p>
+      <p style="margin: 4px 0;">Phone: ${escapeHtml(summary.customer.phone)}</p>
+      <p style="margin: 4px 0;">Address: ${escapeHtml(summary.customer.address)}</p>
+    </div>
+  </div>`;
+
+  return { subject, text, html };
 }
 
 export function createOrderSummary(
@@ -282,13 +362,18 @@ export function createOrderSummary(
   });
 
   const cleanCustomer: CustomerDetails = {
-    name: customer.name.trim(),
-    phone: customer.phone.trim(),
+    name: sanitizeHeaderText(customer.name),
+    phone: sanitizeHeaderText(customer.phone),
     address: customer.address.trim(),
   };
 
   const whatsappMessage = buildWhatsAppOrderMessage(cart, cleanCustomer, orderNumber);
   const whatsappUrl = buildWhatsAppUrl(whatsappMessage);
+  const mailtoUrl = buildMailtoUrl(
+    orderNumber,
+    whatsappMessage.replace(/\*/g, ''),
+    ORDER_EMAIL_ADDRESS
+  );
 
   return {
     orderNumber,
@@ -300,5 +385,6 @@ export function createOrderSummary(
     customer: cleanCustomer,
     whatsappMessage,
     whatsappUrl,
+    mailtoUrl,
   };
 }

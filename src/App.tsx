@@ -6,6 +6,7 @@ import { ProductCard } from './components/ProductCard';
 import {
   type CartItem,
   type CustomerDetails,
+  ORDER_EMAIL_ADDRESS,
   type OrderSummary,
   PRODUCTS,
   type PackWeight,
@@ -113,7 +114,10 @@ export default function App() {
                 <p className="text-sm font-medium text-[#151A17]">
                   <span className="font-semibold">Order Placed!</span>{' '}
                   Order <span className="font-semibold tabular-nums">{orderSummary.orderNumber}</span> for{' '}
-                  {orderSummary.customer.name} ({formatRs(orderSummary.totalRs)}) has been sent to WhatsApp ({WHATSAPP_DISPLAY_NUMBER}).
+                  {orderSummary.customer.name} ({formatRs(orderSummary.totalRs)})
+                  {orderSummary.emailSent
+                    ? ` has been emailed to ${ORDER_EMAIL_ADDRESS}.`
+                    : ` is ready — open View Receipt to send via WhatsApp (${WHATSAPP_DISPLAY_NUMBER}) or Email.`}
                 </p>
               </div>
               <div className="flex items-center gap-3 self-end sm:self-auto">
