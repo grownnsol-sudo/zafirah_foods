@@ -9,6 +9,7 @@ import {
   ORDER_EMAIL_ADDRESS,
   buildOrderEmailPayload,
   createOrderSummary,
+  formatRs,
   isValidPackWeight,
   isValidProductId,
   validateCustomerDetails,
@@ -35,44 +36,183 @@ function isRateLimited(clientIp: string): boolean {
 
 function getEmailConfig() {
   const notifyTo = process.env.ORDER_NOTIFY_EMAIL?.trim() || ORDER_EMAIL_ADDRESS;
+  const resendApiKey = process.env.RESEND_API_KEY?.trim() || '';
   const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
   const portRaw = Number(process.env.SMTP_PORT || '465');
   const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 465;
   const user = process.env.SMTP_USER?.trim() || notifyTo;
   const rawPass = process.env.SMTP_PASS?.trim() || '';
   const pass = host.includes('gmail.com') ? rawPass.replace(/\s+/g, '') : rawPass;
-  return { notifyTo, host, port, user, pass, configured: Boolean(user && pass) };
+  return {
+    notifyTo,
+    resendApiKey,
+    host,
+    port,
+    user,
+    pass,
+    smtpConfigured: Boolean(user && pass),
+  };
 }
 
-async function sendOrderEmail(summary: ReturnType<typeof createOrderSummary>): Promise<{
+async function sendViaResend(
+  apiKey: string,
+  to: string,
+  payload: ReturnType<typeof buildOrderEmailPayload>
+): Promise<boolean> {
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: 'ZAFIRAH FOODS <onboarding@resend.dev>',
+      to: [to],
+      subject: payload.subject,
+      text: payload.text,
+      html: payload.html,
+    }),
+  });
+  return res.ok;
+}
+
+async function sendViaSmtp(
+  config: ReturnType<typeof getEmailConfig>,
+  payload: ReturnType<typeof buildOrderEmailPayload>
+): Promise<boolean> {
+  const portsToTry = config.port === 465 ? [465, 587] : [config.port];
+
+  for (const port of portsToTry) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: config.host,
+        port,
+        secure: port === 465,
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        auth: {
+          user: config.user,
+          pass: config.pass,
+        },
+      });
+
+      await transporter.sendMail({
+        from: `"ZAFIRAH FOODS Orders" <${config.user}>`,
+        to: config.notifyTo,
+        subject: payload.subject,
+        text: payload.text,
+        html: payload.html,
+      });
+      return true;
+    } catch (err) {
+      console.error(
+        `SMTP port ${port} failed:`,
+        err instanceof Error ? err.message : 'Unknown error'
+      );
+    }
+  }
+  return false;
+}
+
+async function sendViaFormSubmitFallback(
+  notifyTo: string,
+  summary: ReturnType<typeof createOrderSummary>,
+  originHeader?: string
+): Promise<{ sent: boolean; activationPending: boolean }> {
+  const origin =
+    originHeader ||
+    process.env.APP_URL?.trim() ||
+    'https://ais-dev-yfagyejmtdoq6b5b5wrzxi-107958569236.asia-southeast1.run.app';
+
+  const itemsText = summary.items
+    .map((item) => `${item.name} (${item.weight}) x ${item.quantity} = ${formatRs(item.lineTotalRs)}`)
+    .join(' | ');
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const response = await fetch(
+      `https://formsubmit.co/ajax/${encodeURIComponent(notifyTo)}`,
+      {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Origin: origin,
+          Referer: `${origin}/`,
+        },
+        body: JSON.stringify({
+          _subject: `New Order ${summary.orderNumber} — ZAFIRAH FOODS (${formatRs(summary.totalRs)})`,
+          _template: 'table',
+          _captcha: 'false',
+          OrderNumber: summary.orderNumber,
+          Items: itemsText,
+          Subtotal: formatRs(summary.subtotalRs),
+          DeliveryCharge: formatRs(summary.deliveryChargeRs),
+          TotalPayable: formatRs(summary.totalRs),
+          CustomerName: summary.customer.name,
+          CustomerPhone: summary.customer.phone,
+          DeliveryAddress: summary.customer.address,
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      return { sent: false, activationPending: false };
+    }
+
+    const result = (await response.json()) as {
+      success?: boolean | string;
+      message?: string;
+    };
+    const isSuccess = result.success === true || result.success === 'true';
+    const messageText = String(result.message || '').toLowerCase();
+    const activationPending = !isSuccess && messageText.includes('activat');
+    return { sent: isSuccess, activationPending };
+  } catch (err) {
+    console.error(
+      'Fallback email service unavailable:',
+      err instanceof Error ? err.message : 'Unknown error'
+    );
+    return { sent: false, activationPending: false };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function sendOrderEmail(
+  summary: ReturnType<typeof createOrderSummary>,
+  originHeader?: string
+): Promise<{
   emailSent: boolean;
   emailConfigured: boolean;
+  activationPending: boolean;
 }> {
   const config = getEmailConfig();
-  if (!config.configured) {
-    return { emailSent: false, emailConfigured: false };
+  const payload = buildOrderEmailPayload(summary);
+
+  if (config.resendApiKey) {
+    const sent = await sendViaResend(config.resendApiKey, config.notifyTo, payload);
+    return { emailSent: sent, emailConfigured: true, activationPending: false };
   }
 
-  const transporter = nodemailer.createTransport({
-    host: config.host,
-    port: config.port,
-    secure: config.port === 465,
-    auth: {
-      user: config.user,
-      pass: config.pass,
-    },
-  });
+  if (config.smtpConfigured) {
+    const sent = await sendViaSmtp(config, payload);
+    return { emailSent: sent, emailConfigured: true, activationPending: false };
+  }
 
-  const payload = buildOrderEmailPayload(summary);
-  await transporter.sendMail({
-    from: `"ZAFIRAH FOODS Orders" <${config.user}>`,
-    to: config.notifyTo,
-    subject: payload.subject,
-    text: payload.text,
-    html: payload.html,
-  });
-
-  return { emailSent: true, emailConfigured: true };
+  const fallback = await sendViaFormSubmitFallback(
+    config.notifyTo,
+    summary,
+    originHeader
+  );
+  return {
+    emailSent: fallback.sent,
+    emailConfigured: fallback.sent,
+    activationPending: fallback.activationPending,
+  };
 }
 
 async function startServer() {
@@ -142,18 +282,26 @@ async function startServer() {
 
     let emailSent = false;
     let emailConfigured = false;
+    let activationPending = false;
     try {
-      const result = await sendOrderEmail(summary);
+      const originHeader =
+        typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      const result = await sendOrderEmail(summary, originHeader);
       emailSent = result.emailSent;
       emailConfigured = result.emailConfigured;
+      activationPending = result.activationPending;
     } catch (err) {
-      console.error('Order email delivery failed:', err instanceof Error ? err.message : 'Unknown error');
+      console.error(
+        'Order email delivery failed:',
+        err instanceof Error ? err.message : 'Unknown error'
+      );
     }
 
     res.status(201).json({
       order: {
         ...summary,
         emailSent,
+        activationPending,
       },
       emailConfigured,
     });

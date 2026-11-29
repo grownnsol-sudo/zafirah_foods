@@ -58,6 +58,7 @@ export interface OrderSummary {
   whatsappUrl: string;
   mailtoUrl: string;
   emailSent?: boolean;
+  activationPending?: boolean;
 }
 
 export const STANDARD_DELIVERY_CHARGE_RS = 150;
